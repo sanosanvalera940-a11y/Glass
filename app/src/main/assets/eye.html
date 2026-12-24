@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Цифровой глаз — обои</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { width:100%; height:100%; background:#000; overflow:hidden; touch-action:none; }
+  #stage { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; user-select:none; }
+  #eye {
+    white-space:pre;
+    font-family:"Courier New", Courier, monospace;
+    font-weight:400; line-height:1; letter-spacing:0;
+    color:#d0d0d0;
+    text-shadow:0 0 2px rgba(255,255,255,.25);
+    will-change:transform, color, text-shadow;
+  }
+</style>
+</head>
+<body>
+<div id="stage"><pre id="eye"></pre></div>
+
+<script>
+(() => {
+  const eyeEl = document.getElementById('eye');
+
+  const W = 64;
+  const H = 34;
+  const cx = (W - 1) / 2;
+  const cy = (H - 1) / 2;
+  const eyeW = W * 0.47;
+  const eyeH = H * 0.40;
+
+  let targetX = cx, targetY = cy;
+  let smoothX = cx, smoothY = cy;
+  let velX = 0, velY = 0;
+  let hasPointer = false;
+
+  let blinking = false;
+  let blinkStart = 0;
+  let nextBlink = performance.now() / 1000 + 2.0;
+  let blinkFactorSmooth = 1;
+
+  let pressed = false;
+  let pupilScaleSmooth = 1.0;
+
+  let nextRed = performance.now() / 1000 + 3.0;
+  let redStart = 0;
+  let redActive = false;
+  let redFactorSmooth = 0;
+
+  const DIGITS = '0123456789';
+
+  function fitFont() {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const charW = vw / (W * 0.60);
+    const charH = vh / H;
+    const size = Math.max(3, Math.min(charW, charH));
+    eyeEl.style.fontSize = size + 'px';
+  }
+
+  function screenToGrid(clientX, clientY) {
+    const rect = eyeEl.getBoundingClientRect();
+    const gx = ((clientX - rect.left) / rect.width) * W;
+    const gy = ((clientY - rect.top) / rect.height) * H;
+    return {
+      gx: Math.max(0, Math.min(W - 1, gx)),
+      gy: Math.max(0, Math.min(H - 1, gy))
+    };
+  }
+
+  function setPointer(clientX, clientY) {
+    const { gx, gy } = screenToGrid(clientX, clientY);
+    targetX = gx; targetY = gy; hasPointer = true;
+  }
+
+  // === Автоматическое движение (когда нет касания) ===
+  let autoPhase = 0;
+  let lastTouchTime = performance.now();
+  const AUTO_DELAY = 2500; // через 2.5 сек после касания глаз сам «гуляет»
+
+  // === Приём touch из Android ===
+  window.__eyeTouch = (action, x, y) => {
+    lastTouchTime = performance.now();
+    if (action === 'down') {
+      setPointer(x, y);
+      pressed = true;
+      document.body.classList.add('pressed');
+    } else if (action === 'move') {
+      setPointer(x, y);
+    } else if (action === 'up') {
+      pressed = false;
+      document.body.classList.remove('pressed');
+      hasPointer = false;
+    }
+  };
+
+  // === Рендер ===
+  function render(ts) {
+    const t = ts / 1000;
+
+    // Автодвижение, если давно не касались
+    const idle = performance.now() - lastTouchTime > AUTO_DELAY;
+    if (idle && !pressed) {
+      autoPhase += 0.015;
+      targetX = cx + Math.sin(autoPhase * 1.3) * (eyeW * 0.55);
+      targetY = cy + Math.cos(autoPhase * 0.9) * (eyeH * 0.45);
+      hasPointer = true;
+    }
+
+    // Моргание
+    if (!blinking && t > nextBlink) { blinking = true; blinkStart = t; }
+    let blinkTarget = 1;
+    if (blinking) {
+      const dur = 0.24;
+      const p = (t - blinkStart) / dur;
+      if (p >= 1) { blinking = false; nextBlink = t + 2.6 + Math.random() * 3.6; }
+      else {
+        blinkTarget = 0.06 + 0.94 * (0.5 + 0.5 * Math.cos(p * Math.PI));
+        blinkTarget = Math.max(0.06, blinkTarget);
+      }
+    }
+    blinkFactorSmooth += (blinkTarget - blinkFactorSmooth) * 0.22;
+
+    // Покраснение
+    if (!redActive && t > nextRed) { redActive = true; redStart = t; }
+    let redTarget = 0;
+    if (redActive) {
+      const dur = 2.2;
+      const p = (t - redStart) / dur;
+      if (p >= 1) { redActive = false; nextRed = t + 4.0 + Math.random() * 5.0; }
+      else { redTarget = Math.pow(Math.sin(p * Math.PI), 0.7); }
+    }
+    redFactorSmooth += (redTarget - redFactorSmooth) * 0.10;
+
+    // Пружина слежения
+    const k = pressed ? 0.20 : 0.11;
+    const damping = 0.74;
+    if (hasPointer) {
+      const ax = (targetX - smoothX) * k;
+      const ay = (targetY - smoothY) * k;
+      velX = (velX + ax) * damping;
+      velY = (velY + ay) * damping;
+      smoothX += velX; smoothY += velY;
+    } else {
+      const ax = (cx - smoothX) * 0.05;
+      const ay = (cy - smoothY) * 0.05;
+      velX = (velX + ax) * 0.86;
+      velY = (velY + ay) * 0.86;
+      smoothX += velX; smoothY += velY;
+    }
+
+    let dx = (smoothX - cx) / (W / 2);
+    let dy = (smoothY - cy) / (H / 2);
+    const len = Math.hypot(dx, dy);
+    if (len > 1) { dx /= len; dy /= len; }
+
+    const pupilOffsetX = dx * (eyeW * 0.36);
+    const pupilOffsetY = dy * (eyeH * 0.36);
+
+    const targetPupilScale = pressed ? 1.55 : 1.0;
+    pupilScaleSmooth += (targetPupilScale - pupilScaleSmooth) * 0.16;
+
+    const pulse = 1 + Math.sin(t * 1.6) * 0.012;
+    const basePupilR = Math.min(eyeW, eyeH) * 0.26;
+    const pupilR = basePupilR * pupilScaleSmooth * pulse;
+
+    const r0 = 208, g0 = 208, b0 = 208;
+    const r1 = 255, g1 = 59,  b1 = 59;
+    const rf = Math.round(r0 + (r1 - r0) * redFactorSmooth);
+    const gf = Math.round(g0 + (g1 - g0) * redFactorSmooth);
+    const bf = Math.round(b0 + (b1 - b0) * redFactorSmooth);
+    eyeEl.style.color = `rgb(${rf},${gf},${bf})`;
+    const glow = 2 + redFactorSmooth * 12;
+    const glowAlpha = 0.25 + redFactorSmooth * 0.55;
+    eyeEl.style.textShadow = `0 0 ${glow}px rgba(255,80,80,${glowAlpha})`;
+
+    let out = '';
+    for (let y = 0; y < H; y++) {
+      let line = '';
+      for (let x = 0; x < W; x++) {
+        const nx = (x - cx) / eyeW;
+        const ny = (y - cy) / (eyeH * blinkFactorSmooth);
+        const ax = Math.abs(nx);
+        if (ax > 1) { line += ' '; continue; }
+        const limitY = Math.pow(1 - ax * ax, 1.25);
+        if (Math.abs(ny) > limitY) { line += ' '; continue; }
+
+        const px = x - cx - pupilOffsetX;
+        const py = y - cy - pupilOffsetY;
+        const distPupil = Math.hypot(px, py);
+
+        if (distPupil < pupilR) {
+          line += ((x * 7 + y * 13) % 29 === 0) ? '.' : ' ';
+        } else if (distPupil < pupilR * 1.65) {
+          line += DIGITS[(x * 3 + y * 7) % 10];
+        } else {
+          if (((x + y * 2) % 3 === 0) || ((x * 2 + y) % 5 === 0)) {
+            line += DIGITS[(x * 5 + y * 3) % 10];
+          } else line += ' ';
+        }
+      }
+      out += line + '\n';
+    }
+    eyeEl.textContent = out;
+
+    const scale = pressed ? 0.995 : 1;
+    eyeEl.style.transform = `scale(${scale})`;
+  }
+
+  window.addEventListener('resize', fitFont);
+  fitFont();
+
+  let last = 0;
+  function loop(ts) {
+    if (ts - last > 16) { render(ts); last = ts; }
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
